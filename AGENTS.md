@@ -30,6 +30,7 @@ npm run build        # turbo build
 npm run lint         # turbo lint: eslint + `prettier --check` per workspace
 npm run test         # turbo test: jest per workspace
 npm run test:watch   # turbo test -- --watch
+bash factory/tests/job-test.sh   # the software factory's own scripts (see below)
 ```
 
 Per-workspace (run inside `apps/web` or `apps/api`):
@@ -104,3 +105,44 @@ State management is deliberately split by purpose:
 ## Testing
 
 Jest per workspace (`apps/web`, `apps/api`), not orchestrated as a single root test runner beyond `turbo test`. `web` uses `ts-jest` with a `node` test environment and a jest.setup.js; `api` uses the same `ts-jest`/`node` setup via `jest.config.js`. Tests are colocated with source under `__tests__`/`__test__` directories (e.g. `apps/web/src/lib/__tests__/`, `apps/web/src/services/firebase/utils/__test__/`) rather than in a separate top-level test tree.
+
+## The software factory
+
+`/factory run` builds every open GitHub issue labeled `factory` that is yours
+or free, through intake → spec → build → gate → review → approve, one pull
+request per issue (`.claude/skills/factory/SKILL.md`, the agents in
+`.claude/agents/`). State is in `factory/jobs/` (ignored by git), and
+`factory/bin/job` is the only writer of it. Each job works in its own git
+worktree in `.worktrees/<job-id>` (ignored), on the branch `factory/<job-id>`
+from `origin/main`. Run the factory from the main checkout, never from a
+worktree. The overview: `python factory/bin/dashboard`, then the address it
+prints (the port is `ports.dashboard` in `factory/config.json`). Its first
+column is the open issues with no job yet. On one that isn't labeled
+`factory`, a button asks an agent whether it is ready for the factory, and
+another adds the label.
+
+The factory is installed from spirh/software-factory, and
+`factory/installed.json` says from which commit. The scripts, the agents and
+the skill are the same in every project: **don't edit them to fit this
+project.** What is this project's own is three files:
+
+- `factory/checks.sh`: the checks the gate runs on every round: `npm ci
+  --ignore-scripts`, `npm run lint` and `npm test`, like CI's `test` job. The
+  Docker image and the web/api build are left to CI's `build` job.
+- `factory/config.json`: concurrency, rounds, labels, which reviewers run at
+  which risk and on which models, and the Firestore model paths that bring in
+  the data reviewer.
+- `factory/project.md`: what the agents must know about this project: what
+  intake rejects or asks about, what the approver sends to a person, what the
+  security, UI, UX and data reviewers look hardest at, and that agents must
+  not start the app.
+
+A change to how the factory itself works is an issue in
+spirh/software-factory, not an edit here. To take in a newer factory, have an
+agent follow `UPDATE.md` in that repo. `python factory/bin/doctor` says
+whether the installation is whole.
+
+```bash
+bash factory/tests/job-test.sh     # the factory's scripts against a fake gh
+python factory/bin/doctor          # is the factory installed and adapted here?
+```

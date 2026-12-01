@@ -1,0 +1,27 @@
+{
+  "source": "spirh/software-factory",
+  "commit": "ed46290be075370afb5734fe25be2f94f690a99e",
+  "installed": "2026-12-01",
+  "modules": [],
+  "files": {
+    ".claude/agents/approver.md": "f1541a725a2957656e21584e38723c187ba35545811225162294fad9e86c5ae9",
+    ".claude/agents/builder.md": "488e6dbf61f4095e7b4389b761f021927321aa298c917e3583ee76f5fe299437",
+    ".claude/agents/intake.md": "c028c473fe330d1f2c28a905b2b87d4e53624ded65791e16b9bc9789fc5ad09e",
+    ".claude/agents/readiness.md": "e366c8f3563f05f62b159021bdb31579d3e09caac9f9320c4f5534c6b26b4ac6",
+    ".claude/agents/reviewer-code.md": "314b7d7a76552926cfb14f654d1b4e33811506c0127059ab613ff9f3412d4e0a",
+    ".claude/agents/reviewer-data.md": "5c5152905996149e36c6f764bfceec5f9791fb16373220d87d87f87c43091cfb",
+    ".claude/agents/reviewer-security.md": "96c7732e49d6981c7c4f783aa0313e0f8c3146e5abdfdae7d7f1fef43193c1ad",
+    ".claude/agents/reviewer-ui.md": "79b7002d4737c86d5fc580792d97f9817bfc47742a95d4beabcc9596a06440e3",
+    ".claude/agents/reviewer-ux.md": "b22b7c5d78aa51498f0e5a9172b59237b4579766e88d62b41bc06101300a2297",
+    ".claude/agents/spec-writer.md": "934b47619f30bfe81455df1145de4dd7308fa655fd9ae7dfda246c8b6b4c9633",
+    ".claude/skills/factory/SKILL.md": "9e095d7c17617226947aacbe7c47251f2a1015f9ccf6560557025867ae32d2ce",
+    "factory/bin/dashboard": "2c96a50dc262dec554fcfbf4249c6fda1fa96797c01ea25cc1fba0c388497733",
+    "factory/bin/doctor": "ef4c0ba752b2ab3eff5c4c580cb622035b5d8682d09809085cbb586d9323a561",
+    "factory/bin/gate": "d2656492e1ca739c248513aa1829ac1b41e88d2bdc960786bca75767086ba598",
+    "factory/bin/job": "bfbf05b2b897b35cf30bb9be9b2f8c064f64284586b92f25bc2269cc2fef9a81",
+    "factory/bin/route": "c77908207289dea87a50f9508216e43a367e42774e192f8735c072728b3ad9d9",
+    "factory/dashboard.html": "29ac85c6787482d44368585b30535cb5e6d4b8fc40032bb3f4880b7cc2cd5468",
+    "factory/labels.sh": "fbca1775fa2c19f0b9cc11dfb22f2d32c78f4ec2888b89a7a4b0b3e294ce1b57",
+    "factory/tests/job-test.sh": "a34ffbca5161951378f61700b1b1edc399f59099abfa6ed01a504638a799dc36"
+  }
+}

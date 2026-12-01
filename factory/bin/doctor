@@ -1,0 +1,316 @@
+#!/usr/bin/env -S python -X utf8
+"""Is the factory installed in this project, and adapted to it?
+
+Usage:
+  doctor            check the files; exit 0 when the factory can run here
+  doctor --github   also check GitHub: gh is signed in and the labels exist
+
+INSTALL.md and UPDATE.md in the factory's source repo both end with this
+script passing. It checks what a script can check: that the files the
+project writes for itself (config.json, checks.sh, project.md) exist and no
+longer carry FACTORY-INSTALL-TODO, that config.json has what the scripts read,
+that every agent the config routes to exists, that project.md has its
+sections, that git ignores the runtime state, and that an update left no
+conflict behind. With --github it also notes each upstream repo that has no
+factory installed to pick up the issues this one opens there. Whether checks.sh mirrors CI and project.md says the right
+things is for the one who installs to get right.
+
+It prints one line per problem and exits 1 when there is any. Lines that
+start with `note:` are not problems.
+"""
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+FACTORY = REPO / "factory"
+AGENTS = REPO / ".claude" / "agents"
+TODO = "FACTORY-INSTALL-" + "TODO"
+PROJECT_FILES = ("config.json", "checks.sh", "project.md")
+SECTIONS = ("Project", "Running the app", "Upstream", "Intake", "Approver", "Security", "UI", "UX")
+STEP_AGENTS = ("intake", "spec-writer", "builder", "approver")
+MERGE_METHODS = ("merge", "squash", "rebase")
+LABEL_KEYS = ("queue", "needs_info", "needs_human", "needs_upstream", "split")
+
+problems = []
+notes = []
+
+
+def problem(msg):
+    problems.append(msg)
+
+
+def run(*cmd):
+    return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+
+
+def digest(data):
+    """A file's identity whatever its line endings, as bin/sf in the source repo records it."""
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def check_installed():
+    path = FACTORY / "installed.json"
+    if not path.exists():
+        problem("factory/installed.json is missing: the factory wasn't installed with bin/sf from its source repo")
+        return
+    try:
+        installed = json.loads(path.read_text())
+        source, commit, files = installed["source"], installed["commit"], installed["files"]
+    except (ValueError, KeyError) as e:
+        problem(f"factory/installed.json can't be read ({e!r})")
+        return
+    for name, recorded in sorted(files.items()):
+        file = REPO / name
+        if not file.exists():
+            problem(f"{name} is missing; factory/installed.json lists it")
+            continue
+        data = file.read_bytes()
+        if b"\n<<<<<<< " in b"\n" + data and b"\n>>>>>>> " in data:
+            problem(f"{name} has merge conflict markers from an update")
+        elif digest(data) != recorded:
+            notes.append(f"{name} differs from the installed version (a local change; an update merges it)")
+        if file.with_name(file.name + ".factory-new").exists():
+            problem(f"{name}.factory-new is left from an update: merge it into {name} and delete it")
+    return f"{source}@{commit[:7]}"
+
+
+def check_project_files():
+    """True when config.json can be read as a finished config."""
+    for name in PROJECT_FILES:
+        file = FACTORY / name
+        if not file.exists():
+            problem(f"factory/{name} is missing")
+        elif TODO in file.read_text():
+            lines = [str(n) for n, line in enumerate(file.read_text().splitlines(), 1) if TODO in line]
+            problem(f"factory/{name} still has {TODO} (line {', '.join(lines)})")
+    config = FACTORY / "config.json"
+    return config.exists() and TODO not in config.read_text()
+
+
+def check_config():
+    try:
+        config = json.loads((FACTORY / "config.json").read_text())
+    except ValueError as e:
+        problem(f"factory/config.json isn't valid JSON: {e}")
+        return None
+
+    def need(cond, msg):
+        if not cond:
+            problem(f"factory/config.json: {msg}")
+        return cond
+
+    for key in ("concurrency", "max_rounds"):
+        need(isinstance(config.get(key), int) and config.get(key) >= 1, f"`{key}` must be a whole number, 1 or more")
+    need(isinstance(config.get("base_branch"), str) and config.get("base_branch"), "`base_branch` must name a branch")
+    need(config.get("merge_method") in MERGE_METHODS, f"`merge_method` must be one of {', '.join(MERGE_METHODS)}")
+    labels = config.get("labels")
+    if need(isinstance(labels, dict), "`labels` must be an object"):
+        for key in LABEL_KEYS:
+            need(isinstance(labels.get(key), str) and labels.get(key), f"`labels.{key}` must name a label")
+    ports = config.get("ports")
+    need(isinstance(ports, dict) and all(isinstance(ports.get(k), int) for k in ("base", "step")),
+         "`ports` must have whole numbers `base` and `step`")
+    if isinstance(ports, dict) and "dashboard" in ports:
+        port = ports["dashboard"]
+        need(isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535,
+             "`ports.dashboard` must be a port, a whole number from 1 to 65535")
+    need(isinstance(config.get("prices_usd_per_mtok"), dict) and config.get("prices_usd_per_mtok"),
+         "`prices_usd_per_mtok` must list the models the agents run on")
+    protected = config.get("protected_paths")
+    if need(isinstance(protected, list), "`protected_paths` must be a list"):
+        for name in PROJECT_FILES:
+            need(f"factory/{name}" in protected, f"`protected_paths` must include factory/{name}, "
+                 "or a job's branch could change what it is judged by")
+
+    reviewers = set()
+    routing = config.get("routing")
+    if need(isinstance(routing, dict), "`routing` must be an object"):
+        for risk in ("low", "medium", "high"):
+            if need(isinstance(routing.get(risk), dict) and routing.get(risk), f"`routing.{risk}` must name at least one reviewer"):
+                reviewers |= set(routing[risk])
+    surfaces = config.get("surface_reviewers")
+    if need(isinstance(surfaces, dict), "`surface_reviewers` must be an object"):
+        for surface in ("ui", "security"):  # the two surfaces intake can name
+            if need(isinstance(surfaces.get(surface), dict), f"`surface_reviewers.{surface}` must be an object"):
+                reviewers |= set(surfaces[surface])
+    paths = config.get("path_reviewers", {})
+    if need(isinstance(paths, dict), "`path_reviewers` must be an object ({} for none)"):
+        for name, rule in paths.items():
+            ok = isinstance(rule, dict) and isinstance(rule.get("model"), str) and isinstance(rule.get("paths"), list) and rule.get("paths")
+            if need(ok, f"`path_reviewers.{name}` must have a `model` and a list of `paths`"):
+                reviewers.add(name)
+                tracked = run("git", "ls-files", "--", *rule["paths"]).stdout.strip()
+                need(tracked, f"`path_reviewers.{name}.paths` match no file in this repo: {', '.join(rule['paths'])}")
+    builder = config.get("builder", {})
+    need(isinstance(builder, dict), "`builder` must be an object")
+    upstream = config.get("upstream", {})
+    if need(isinstance(upstream, dict), "`upstream` must be an object ({} for none)"):
+        for key, target in upstream.items():
+            need(re.fullmatch(r"[a-z0-9]+", key), f"`upstream` key {key!r} must be lowercase letters and digits: it names upstream-<key>.md")
+            need(isinstance(target, dict) and re.fullmatch(r"[^/\s]+/[^/\s]+", str(target.get("repo", "")))
+                 and isinstance(target.get("label"), str),
+                 f"`upstream.{key}` must have `repo` (owner/name) and `label`")
+
+    for name in STEP_AGENTS:
+        if not (AGENTS / f"{name}.md").exists():
+            problem(f".claude/agents/{name}.md is missing")
+    for name in sorted(reviewers):
+        if not (AGENTS / f"reviewer-{name}.md").exists():
+            problem(f".claude/agents/reviewer-{name}.md is missing, and factory/config.json routes to reviewer `{name}`")
+    if not (REPO / ".claude" / "skills" / "factory" / "SKILL.md").exists():
+        problem(".claude/skills/factory/SKILL.md is missing")
+
+    complexity = config.get("complexity")
+    tool = FACTORY / "bin" / "complexity"
+    if complexity is not None:
+        ok = isinstance(complexity, dict) and all(isinstance(complexity.get(k), dict) for k in ("threshold", "increase", "limit"))
+        need(ok, "`complexity` must have `threshold`, `increase` and `limit`, or be deleted")
+        need(isinstance(labels, dict) and labels.get("improvement"), "`labels.improvement` must name a label when `complexity` is set")
+        if not tool.exists():
+            problem("factory/config.json has a `complexity` block, but factory/bin/complexity is missing: "
+                    "install the complexity module with bin/sf, or delete the block")
+        if not (AGENTS / "complexity-analyst.md").exists():
+            problem(".claude/agents/complexity-analyst.md is missing, and factory/config.json has a `complexity` block")
+    elif tool.exists():
+        notes.append("factory/bin/complexity is installed, but factory/config.json has no `complexity` block, so nothing is measured")
+    return config
+
+
+def check_project_md(config):
+    path = FACTORY / "project.md"
+    if not path.exists() or TODO in path.read_text():
+        return  # already reported; its sections aren't written yet
+    text = re.sub(r"<!--.*?-->", "", path.read_text(), flags=re.S)
+    wanted = list(SECTIONS)
+    if config and "data" in (config.get("path_reviewers") or {}):
+        wanted.append("Data")
+    for name in wanted:
+        m = re.search(rf"^## {re.escape(name)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+        if not m:
+            problem(f"factory/project.md has no `## {name}` section")
+        elif not m.group(1).strip():
+            problem(f"factory/project.md: `## {name}` is empty. Write it, or `Nothing for this project.`")
+    if config:
+        section = re.search(r"^## Upstream[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+        if config.get("upstream") and section and section.group(1).strip().startswith("Nothing for this project"):
+            problem("factory/project.md: `## Upstream` says nothing, but factory/config.json lists upstream repos")
+
+
+def check_checks():
+    path = FACTORY / "checks.sh"
+    bash = shutil.which("bash")
+    if path.exists() and bash:
+        res = subprocess.run([bash, "-n", path.as_posix()], capture_output=True, text=True)
+        if res.returncode != 0:
+            problem(f"factory/checks.sh has a syntax error: {res.stderr.strip()}")
+
+
+def check_git(config):
+    if run("git", "rev-parse", "--show-toplevel").returncode != 0:
+        problem(f"{REPO} isn't a git repository")
+        return
+    for name in ("factory/jobs/x/job.json", ".worktrees/x/file"):
+        if run("git", "check-ignore", "-q", name).returncode != 0:
+            problem(f".gitignore doesn't ignore {name.split('/x/')[0]}/: the factory's runtime state would be committed")
+    for name in ("factory/bin/job", "factory/config.json", ".claude/agents/intake.md", ".claude/skills/factory/SKILL.md"):
+        if run("git", "check-ignore", "-q", name).returncode == 0:
+            problem(f".gitignore ignores {name}: the factory has to be committed")
+    # Scripts are run by path on Linux and macOS, so the mode has to be in git. On Windows git doesn't record it by itself.
+    modes = run("git", "ls-files", "-s", "--", "factory/bin").stdout.splitlines()
+    plain = [line.split("\t", 1)[1] for line in modes if line.startswith("100644")]
+    if plain:
+        problem("not executable in git: " + ", ".join(plain) + ". Run `git update-index --chmod=+x " + " ".join(plain) + "`")
+    attrs = run("git", "check-attr", "eol", "--", "factory/bin/job", "factory/checks.sh").stdout
+    if attrs.count("eol: lf") < 2:
+        problem(".gitattributes doesn't keep factory/bin/* and *.sh as LF (`text eol=lf`): on Windows the scripts would break")
+    if config and isinstance(config.get("base_branch"), str):
+        if run("git", "rev-parse", "--verify", "-q", f"origin/{config['base_branch']}").returncode != 0:
+            problem(f"origin/{config['base_branch']} doesn't exist here: `base_branch` is wrong, or run `git fetch origin`")
+
+
+def check_tools():
+    for tool in ("git", "gh", "bash", "python"):
+        if not shutil.which(tool):
+            problem(f"`{tool}` isn't on PATH"
+                    + (": the scripts start with `#!/usr/bin/env -S python -X utf8`, so Python 3 must answer to `python`" if tool == "python" else ""))
+    if sys.version_info < (3, 10):
+        problem(f"Python {sys.version.split()[0]} is too old: the scripts need 3.10 or newer")
+
+
+def load_job():
+    """factory/bin/job as a module, for its gh: every gh call in factory/bin goes through it.
+    Loaded only once the config has passed, since job reads config.json when it loads."""
+    sys.dont_write_bytecode = True  # no __pycache__ in factory/bin
+    loader = importlib.machinery.SourceFileLoader("factory_job", str(FACTORY / "bin" / "job"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("factory_job", loader))
+    loader.exec_module(module)
+    return module
+
+
+def check_github(config):
+    job = load_job()
+
+    def gh(*args):
+        return job.gh_run(*args, check=False)
+
+    if gh("auth", "status").returncode != 0:
+        problem("`gh` isn't signed in: run `gh auth login`")
+        return
+
+    def labels_of(repo):
+        res = gh("label", "list", "--limit", "500", "--json", "name", *(["--repo", repo] if repo else []))
+        if res.returncode != 0:
+            problem(f"can't read the labels of {repo or 'this repo'}: {res.stderr.strip()}")
+            return None
+        return {l["name"] for l in json.loads(res.stdout)}
+
+    wanted = [config["labels"][k] for k in LABEL_KEYS]
+    if config.get("complexity"):
+        wanted.append(config["labels"]["improvement"])
+    have = labels_of(None)
+    missing = [l for l in wanted if have is not None and l not in have]
+    if missing:
+        problem("labels missing in this repo: " + ", ".join(missing) + ". Run `bash factory/labels.sh <owner/repo>`")
+    for key, target in (config.get("upstream") or {}).items():
+        have = labels_of(target["repo"])
+        if have is not None and target["label"] not in have:
+            problem(f"upstream `{key}`: {target['repo']} has no label `{target['label']}`, so the factory can't open issues for its factory")
+        # The label is no proof of a factory: labels are often made first. An installed factory has this file.
+        if gh("api", f"repos/{target['repo']}/contents/factory/installed.json", "--silent").returncode != 0:
+            notes.append(f"upstream `{key}`: {target['repo']} has no factory installed (no factory/installed.json), so the issues "
+                         "this factory opens there wait for a person, and the job here waits with them")
+
+
+def main(argv):
+    if argv not in ([], ["--github"]):
+        print(__doc__.strip())
+        sys.exit(2)
+    version = check_installed()
+    config = check_config() if check_project_files() else None
+    check_project_md(config)
+    check_checks()
+    check_git(config)
+    check_tools()
+    if argv and config and not problems:
+        check_github(config)
+    for line in notes:
+        print(f"note: {line}")
+    for line in problems:
+        print(line)
+    if problems:
+        print(f"doctor: {len(problems)} problem(s). The factory refuses to run until they are fixed.")
+        sys.exit(1)
+    print(f"doctor: the factory is installed ({version})"
+          + ("" if argv else ". Run `factory/bin/doctor --github` to check gh and the labels too."))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

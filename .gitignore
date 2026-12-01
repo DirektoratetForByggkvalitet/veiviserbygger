@@ -71,3 +71,8 @@ node_modules/
 .dataconnect
 
 .turbo
+
+# Software factory: runtime state and job worktrees. factory/bin/ is code, not build output.
+/factory/jobs/
+/.worktrees/
+!/factory/bin/

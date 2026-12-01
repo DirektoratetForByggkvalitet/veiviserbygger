@@ -1,0 +1,56 @@
+#!/usr/bin/env -S python -X utf8
+"""Map intake's risk and surfaces to the job's agent set.
+
+Usage: route <job-id>
+
+Reads `risk` and `surfaces` from intake.md (through job.json), looks them up in
+config.json's `routing`, `surface_reviewers` and `builder` tables, and records
+the result in job.json with `job agents`. Prints the agent set.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+FACTORY = Path(__file__).resolve().parents[1]
+CONFIG = json.loads((FACTORY / "config.json").read_text())
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def die(msg):
+    print(f"route: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def main(argv):
+    if len(argv) != 1:
+        die("usage: route <job-id>")
+    job_id = argv[0]
+    job_bin = str(FACTORY / "bin" / "job")
+    res = subprocess.run([sys.executable, "-X", "utf8", job_bin, "sync", job_id], capture_output=True, text=True)
+    if res.returncode != 0:
+        die(res.stderr.strip())
+    job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
+    intake = job["intake"] or die(f"{job_id} has no intake.md")
+    risk = CONFIG["routing"].get(intake["risk"]) or die(
+        f"risk {intake['risk']!r} isn't in config.json routing ({', '.join(CONFIG['routing'])})")
+    reviewers = dict(risk)
+    for surface in intake["surfaces"]:
+        extra = CONFIG["surface_reviewers"].get(surface)
+        if extra is None:
+            die(f"surface {surface!r} isn't in config.json surface_reviewers ({', '.join(CONFIG['surface_reviewers'])})")
+        reviewers.update(extra)
+    builder = CONFIG.get("builder", {}).get(intake["risk"], {})
+    if builder.get("effort") not in {None, *EFFORTS}:
+        die(f"builder effort {builder['effort']!r} for risk {intake['risk']!r} isn't one of {', '.join(EFFORTS)}")
+    agents = {"reviewers": reviewers, "builder": builder}
+    res = subprocess.run([sys.executable, "-X", "utf8", job_bin, "agents", job_id, json.dumps(agents)], capture_output=True, text=True)
+    if res.returncode != 0:
+        die(res.stderr.strip())
+    built = " ".join(builder[k] for k in ("model", "effort") if builder.get(k)) or "frontmatter"
+    print(f"{job_id}: builder {built}; reviewers " + ", ".join(f"{k} {v}" for k, v in reviewers.items()))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
